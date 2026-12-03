@@ -52,7 +52,7 @@ SYNC_LOG = STATE_DIR / "sync.log"
 HOST = (os.environ.get("COMPUTERNAME") or platform.node().split(".")[0] or "unknown").upper()
 # Bump on every publish to SessionSync\_install: installed copies compare against it
 # and update themselves (see self_update).
-VERSION = "2026.11.26.5"
+VERSION = "2026.12.04.1"
 # Bump when scan() returns new fields, so cached metadata is rebuilt once.
 META_V = 5
 # The installer puts the script into the first client that has it: ~/.workbuddy,
@@ -185,9 +185,15 @@ def clean_user_text(txt: str) -> str:
 
 def open_lines(path):
     """Yield lines from a plain or zstd-compressed jsonl, or from a list of
-    chunks (a synced session split into append-only pieces) read in order."""
+    chunks (a synced session split into append-only pieces) read in order.
+    A chunk missing from the mirror (not synced down yet, or deleted since the index
+    was written) is skipped with a note on stderr; the rest is still read."""
     if isinstance(path, (list, tuple)):
         for part in path:
+            if not Path(part).exists():
+                print(L(f"（缺少分块，已跳过：{part}）", f"(missing chunk skipped: {part})"),
+                      file=sys.stderr)
+                continue
             yield from open_lines(part)
         return
     if path.suffix in (".zst", ".zstd"):
@@ -300,7 +306,7 @@ def parent_link(path: Path) -> dict:
 REF_KEYS = ("command", "cmd", "arguments", "commandline", "script", "code", "input")
 REF_RE = re.compile(
     r"\b(show|files)\s+\\*[\"']?\\*[\"']?"
-    r"((?:wb|cx|cl|cb|qd|ag|ds)(?:@[A-Za-z0-9_.-]+)?\|[0-9A-Za-z][0-9A-Za-z_-]{3,})")
+    r"((?:wb|cx|cl|cb|qd|ag|ds|hm)(?:@[A-Za-z0-9_.-]+)?\|[0-9A-Za-z][0-9A-Za-z_-]{3,})")
 MAX_REFS = 50
 
 
@@ -1035,12 +1041,220 @@ class Dsh(Source):
                 yield ts, ("assistant" if typ == "assistant/message" else "user"), txt
 
 
-SOURCES = {s.key: s for s in (WB(), Codex(), Claude(), CodeBuddy(), Qoder(), Agy(), Dsh())}
+def _hermes_home() -> Path:
+    """Hermes Agent's data folder: HERMES_HOME, else %LOCALAPPDATA%\\hermes on Windows
+    (the Microsoft Store build writes there too), ~/.hermes elsewhere."""
+    env = os.environ.get("HERMES_HOME", "").strip()
+    if env:
+        return Path(os.path.expanduser(os.path.expandvars(env)))
+    if sys.platform == "win32":
+        return Path(os.environ.get("LOCALAPPDATA") or HOME / "AppData" / "Local") / "hermes"
+    return HOME / ".hermes"
+
+
+class Hermes(Source):
+    """Hermes Agent (Nous Research). Every conversation is rows in one SQLite file,
+    <hermes home>/state.db (tables sessions + messages, WAL mode, written by the
+    running app). A database cannot be appended to or redacted, so each pass mirrors
+    every session into its own jsonl under session-finder's state folder: one header
+    record, then one record per message in id order, so a conversation that grows only
+    grows its file. The mirror is what gets indexed, searched and synced.
+
+    parent_session_id ties a delegate_task run (source 'subagent') to the session that
+    spawned it, and a session continued after context compression (the parent ended
+    with end_reason 'compression') or after /new to the one before it."""
+    key, label = "hm", "Hermes"
+    root = STATE_DIR / "hermes"
+    home = _hermes_home()
+    SIGS = "_mirror.json"
+    _db: dict = {}
+
+    def sessions(self):
+        self.mirror()
+        return sorted(self.root.glob("*.jsonl")) if self.root.is_dir() else []
+
+    @staticmethod
+    def _fname(sid: str) -> str:
+        return re.sub(r"[^\w.-]", "_", sid) + ".jsonl"
+
+    def _read_db(self):
+        """(sessions, {sid: signature}, connection) from a read-only connection, or None
+        when there is no database or it cannot be opened. Never writes, never waits."""
+        db = self.home / "state.db"
+        if not db.is_file():
+            return None
+        import sqlite3
+        for uri in (f"{db.as_uri()}?mode=ro", f"{db.as_uri()}?immutable=1"):
+            try:
+                con = sqlite3.connect(uri, uri=True, timeout=2)
+                con.execute("pragma query_only = 1")
+                rows = con.execute(
+                    "select s.id, s.source, s.parent_session_id, s.started_at, s.cwd, s.model,"
+                    " s.title, s.end_reason, s.transcript_revision,"
+                    " (select count(*) from messages m where m.session_id = s.id),"
+                    " (select max(id) from messages m where m.session_id = s.id)"
+                    " from sessions s").fetchall()
+                return rows, con
+            except sqlite3.Error:
+                try:
+                    con.close()
+                except Exception:
+                    pass
+                continue
+        return None
+
+    def mirror(self) -> None:
+        got = self._read_db()
+        if got is None:
+            return  # no Hermes here, or the db is unreadable: keep whatever was mirrored
+        rows, con = got
+        try:
+            self.root.mkdir(parents=True, exist_ok=True)
+            sig_file = self.root / self.SIGS
+            try:
+                sigs = json.loads(sig_file.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                sigs = {}
+            ended = {r[0]: r[7] for r in rows}
+            meta, keep, changed = {}, set(), False
+            for sid, source, parent, started, cwd, model, title, _end, rev, n, last in rows:
+                agent = ""
+                if parent:
+                    agent = ("subagent" if source == "subagent" else
+                             "compressed" if ended.get(parent) == "compression" else "next")
+                meta[sid] = {"title": title or "", "cwd": cwd or "", "parent": parent or "",
+                             "agent": agent}
+                if not n:
+                    continue  # nothing said yet
+                name = self._fname(sid)
+                keep.add(name)
+                sig = [rev, n, last]
+                out = self.root / name
+                if sigs.get(sid) == sig and out.is_file():
+                    continue
+                when = started if isinstance(started, (int, float)) else None
+                lines = [json.dumps({"type": "session", "id": sid, "source": source,
+                                     "parent_session_id": parent, "started_at": started,
+                                     "cwd": cwd, "model": model}, ensure_ascii=False)]
+                for mid, role, content, tname, tcid, tcalls, ts, summ in con.execute(
+                        "select id, role, content, tool_name, tool_call_id, tool_calls, timestamp,"
+                        " _compressed_summary from messages where session_id = ? and active = 1"
+                        " order by id", (sid,)):
+                    rec = {"type": "message", "id": mid, "role": role, "content": content or "",
+                           "timestamp": ts}
+                    when = ts if isinstance(ts, (int, float)) else when
+                    if tname:
+                        rec["tool_name"] = tname
+                    if tcid:
+                        rec["tool_call_id"] = tcid
+                    if tcalls:
+                        try:
+                            rec["tool_calls"] = json.loads(tcalls)
+                        except ValueError:
+                            rec["tool_calls"] = tcalls
+                    if summ:
+                        rec["summary"] = True
+                    lines.append(json.dumps(rec, ensure_ascii=False))
+                data = ("\n".join(lines) + "\n").encode("utf-8")
+                try:
+                    if not out.is_file() or out.read_bytes() != data:
+                        tmp = out.with_name(f"{out.name}.{os.getpid()}.tmp")
+                        tmp.write_bytes(data)
+                        if when:  # list order follows the conversation, not the mirroring
+                            os.utime(tmp, (when, when))
+                        os.replace(tmp, out)
+                except OSError:
+                    continue
+                sigs[sid] = sig
+                changed = True
+            if rows:  # a session deleted in Hermes goes from the mirror too (the cloud keeps it)
+                for p in self.root.glob("*.jsonl"):
+                    if p.name not in keep:
+                        try:
+                            p.unlink()
+                        except OSError:
+                            pass
+                for sid in [s for s in sigs if self._fname(s) not in keep]:
+                    sigs.pop(sid)
+                    changed = True
+            if changed:
+                try:
+                    tmp = sig_file.with_name(f"{sig_file.name}.{os.getpid()}.tmp")
+                    tmp.write_text(json.dumps(sigs), encoding="utf-8")
+                    os.replace(tmp, sig_file)
+                except OSError:
+                    pass
+            Hermes._db = meta
+        finally:
+            con.close()
+
+    def sid(self, path):
+        for line in open_lines(path):
+            try:
+                o = json.loads(line)
+            except ValueError:
+                break
+            if isinstance(o, dict) and o.get("type") == "session" and o.get("id"):
+                return o["id"]
+            break
+        return path.name[: -len(".jsonl")] if path.name.endswith(".jsonl") else path.name
+
+    @staticmethod
+    def _text(content) -> str:
+        """Message content: plain text, or a JSON list of content parts."""
+        if isinstance(content, str) and content.startswith("[{"):
+            try:
+                return blocks_text(json.loads(content))
+            except ValueError:
+                pass
+        return content if isinstance(content, str) else blocks_text(content)
+
+    def scan(self, path):
+        cwd = first = ""
+        for line in open_lines(path):
+            try:
+                o = json.loads(line)
+            except ValueError:
+                continue
+            if o.get("type") == "session":
+                cwd = o.get("cwd") or ""
+            elif o.get("role") == "user" and not o.get("summary"):
+                first = clean_user_text(self._text(o.get("content")))
+                if first:
+                    break
+        return {"title": "", "cwd": cwd, "first_user": first}
+
+    def live(self, path, meta):
+        info = Hermes._db.get(self.sid(path)) or {}
+        out = {k: info[k] for k in ("title", "cwd") if info.get(k)}
+        if info.get("parent"):
+            out.update(parent=info["parent"], agent=info["agent"])
+        return out
+
+    def messages(self, path):
+        for line in open_lines(path):
+            try:
+                o = json.loads(line)
+            except ValueError:
+                continue
+            role = o.get("role")
+            if o.get("type") != "message" or role not in ("user", "assistant") or o.get("summary"):
+                continue
+            txt = self._text(o.get("content"))
+            if role == "user":
+                txt = clean_user_text(txt)
+            txt = (txt or "").strip()
+            if txt:
+                yield o.get("timestamp"), role, txt
+
+
+SOURCES = {s.key: s for s in (WB(), Codex(), Claude(), CodeBuddy(), Qoder(), Agy(), Dsh(), Hermes())}
 ALIASES = {"all": None, "wb": "wb", "workbuddy": "wb", "cx": "cx", "codex": "cx",
            "cl": "cl", "claude": "cl", "cb": "cb", "codebuddy": "cb",
            "qd": "qd", "qoder": "qd", "qoder-cn": "qd",
            "ag": "ag", "antigravity": "ag", "anti-gravity": "ag",
-           "ds": "ds", "dsh": "ds", "deepseek": "ds", "deepseek-harness": "ds"}
+           "ds": "ds", "dsh": "ds", "deepseek": "ds", "deepseek-harness": "ds",
+           "hm": "hm", "hermes": "hm", "hermes-agent": "hm"}
 
 
 def norm_source(v: str):
@@ -1188,14 +1402,17 @@ def tag_of(r: dict, full_id: bool = False) -> str:
     # Ids a tool chose itself (--session-id ds-<parent>-<job>-<phase>) only differ at the end.
     if r["id"].startswith("ds-"):
         full_id = True
-    n = (14 if r["id"].startswith("agent-") else
+    # Hermes CLI ids are "local-" + 64 hex digits.
+    n = (14 if r["id"].startswith(("agent-", "local-")) else
          13 if r["src"] == "cb" or (r["src"] == "cx" and is_sub(r)) else 8)
     return f"{src}|{r['id'] if full_id else r['id'][:n]}"
 
 
 # Linked to a parent but still the user's own conversation: listed normally.
 # "continued" is a Qoder copy of a WorkBuddy / Codex session the user went on with.
-OWN_KINDS = ("side", "fork", "continued")
+# "compressed" / "next" are Hermes sessions that carry on an earlier one (after context
+# compression, or after /new).
+OWN_KINDS = ("side", "fork", "continued", "compressed", "next")
 
 
 def is_sub(r: dict) -> bool:
@@ -1217,6 +1434,8 @@ def link_note(r: dict) -> str:
             L("Qoder 导入的副本，原会话", "Qoder's imported copy of") if k == "import" else
             L("导入 Qoder 后接着聊，原会话", "imported into Qoder and continued, from") if k == "continued" else
             L("自动化运行，所属", "automation run of") if k == "automation" else
+            L("上下文压缩后的接续，前一段", "continued after context compression, from") if k == "compressed" else
+            L("接着前一个会话", "follows") if k == "next" else
             L("子代理，主会话", "sub-agent of"))
     return f"↳ {what} {parent_tag(r)}"
 
@@ -1314,8 +1533,10 @@ def fmt(rows: list[dict], full_id: bool = False, kids: dict | None = None,
             ks = kids_for(kids, r)
             n_imp = sum(k.get("agent") in ("import", "continued") for k in ks)
             n_side = sum(k.get("agent") in ("side", "fork") for k in ks)
-            n_sub = len(ks) - n_side - n_imp
+            n_next = sum(k.get("agent") in ("compressed", "next") for k in ks)
+            n_sub = len(ks) - n_side - n_imp - n_next
             parts = ([L(f"{n_side} 个侧旁对话/分叉", f"{n_side} side chat(s)/fork(s)")] if n_side else []) + \
+                    ([L(f"{n_next} 个接续会话", f"{n_next} continuation(s)")] if n_next else []) + \
                     ([L(f"{n_imp} 份 Qoder 导入副本", f"{n_imp} Qoder import(s)")] if n_imp else []) + \
                     ([L(f"{n_sub} 个子代理", f"{n_sub} sub-agent(s)")] if n_sub else [])
             out.append(f"{'':{w}} {'':16}  {'':>7}  + {', '.join(parts)}{L('（show 末尾列出）', ' (listed at the end of show)')}")
@@ -1336,8 +1557,8 @@ def resolve(ref: str, host: str = "all"):
             k, host = k.split("@", 1)
         k = norm_source(k)
         if k not in SOURCES:
-            print(L(f"未知来源前缀：{ref.split('|')[0]}（用 wb / cx / cl / cb / qd / ag / ds，可加 @电脑名）",
-                    f"unknown source prefix: {ref.split('|')[0]} (use wb / cx / cl / cb / qd / ag / ds, optionally @HOST)"))
+            print(L(f"未知来源前缀：{ref.split('|')[0]}（用 wb / cx / cl / cb / qd / ag / ds / hm，可加 @电脑名）",
+                    f"unknown source prefix: {ref.split('|')[0]} (use wb / cx / cl / cb / qd / ag / ds / hm, optionally @HOST)"))
             return None
         hits = [r for r in index(k, host) if r["id"].startswith(sid)]
     else:
@@ -1535,7 +1756,7 @@ def cmd_show(a) -> int:
             if shown >= a.head:
                 print(L(f"… 已截断，共 {shown} 条（--head 调整）", f"… truncated at {shown} messages (--head)"))
                 break
-    except RuntimeError as e:
+    except (RuntimeError, OSError) as e:
         print(L(f"出错：{e}", f"error: {e}"))
         return 1
     if tail is not None and shown > len(tail):
@@ -1598,13 +1819,13 @@ def cmd_files(a) -> int:
             counts[p] = counts.get(p, 0) + 1
 
     try:
-        if path.suffix == ".db":  # a binary store has to be decoded, not scanned line by line
+        if not isinstance(path, list) and path.suffix == ".db":  # a binary store is decoded, not scanned
             for _ts, _role, txt in src.messages(path):
                 take(txt)
         else:
             for line in open_lines(path):
                 take(line)
-    except RuntimeError as e:
+    except (RuntimeError, OSError) as e:
         print(L(f"出错：{e}", f"error: {e}"))
         return 1
     if not counts:
@@ -2375,7 +2596,7 @@ def main() -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     p = sub.add_parser("list", help=L("按时间倒序列出会话", "list sessions, newest first"))
-    p.add_argument("--source", default="all", help="all|wb|cx|cl|cb|qd|ag|ds")
+    p.add_argument("--source", default="all", help="all|wb|cx|cl|cb|qd|ag|ds|hm")
     p.add_argument("--host", default="all", help=L("all|local|<电脑名>（同步来的其他机器）", "all|local|<computer name> (other machines, synced)"))
     p.add_argument("--limit", type=int, default=15)
     p.add_argument("--subagents", action="store_true", help=L("把子代理会话也列出来/一起搜（默认隐藏，挂在主会话下）", "include sub-agent sessions (hidden by default, linked to their parent)"))
@@ -2383,7 +2604,7 @@ def main() -> int:
 
     p = sub.add_parser("find", help=L("按标题/首问关键词搜索", "search titles and first prompts"))
     p.add_argument("keywords", nargs="+")
-    p.add_argument("--source", default="all", help="all|wb|cx|cl|cb|qd|ag|ds")
+    p.add_argument("--source", default="all", help="all|wb|cx|cl|cb|qd|ag|ds|hm")
     p.add_argument("--host", default="all", help=L("all|local|<电脑名>（同步来的其他机器）", "all|local|<computer name> (other machines, synced)"))
     p.add_argument("--limit", type=int, default=8)
     p.add_argument("--subagents", action="store_true", help=L("把子代理会话也列出来/一起搜（默认隐藏，挂在主会话下）", "include sub-agent sessions (hidden by default, linked to their parent)"))
@@ -2391,7 +2612,7 @@ def main() -> int:
 
     p = sub.add_parser("grep", help=L("按对话内容全文搜索（标题不记得时用）；所有关键词都要在同一会话中出现", "full-text search of what was said; every word must occur in the same session"))
     p.add_argument("keywords", nargs="+")
-    p.add_argument("--source", default="all", help="all|wb|cx|cl|cb|qd|ag|ds")
+    p.add_argument("--source", default="all", help="all|wb|cx|cl|cb|qd|ag|ds|hm")
     p.add_argument("--host", default="all", help=L("all|local|<电脑名>", "all|local|<computer name>"))
     p.add_argument("--role", choices=["user", "assistant", "all"], default="all")
     p.add_argument("--limit", type=int, default=8, help=L("最多列几个会话", "max sessions to list"))

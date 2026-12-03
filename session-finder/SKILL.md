@@ -1,14 +1,14 @@
 ---
 name: session-finder
-description: Locates and reads the user's own past agent conversations across seven clients — WorkBuddy, ChatGPT Codex, Claude Code, CodeBuddy CLI, Qoder CN, Google Antigravity and DeepSeek Harness — on this machine and, if multi-machine sync is on, on the user's other machines, by title, by anything said inside the conversation (full-text), or by session id, then extracts what was actually asked or decided, or picks up where that session left off. Use when the user refers to an earlier conversation ("that session where we analysed X", "find my earlier chat about Y", "what did I ask Codex/Claude/Qoder/Antigravity/DSH last week", "continue the session from my other PC", "那个分析 XXX 的会话", "上次那个 session", "找一下我之前的对话", "以前 codex/claude/qoder/antigravity/dsh 里聊过的", "之前在哪个对话里提到过 XXX", "另一台电脑上聊过的", "接着那个会话干", "连同 linked session 一起读", "和它关联的会话一起读"), shows a screenshot of a session title, or when prior-session context is needed but the built-in conversation search returns nothing.
+description: Locates and reads the user's own past agent conversations across eight clients — WorkBuddy, ChatGPT Codex, Claude Code, CodeBuddy CLI, Qoder CN, Google Antigravity, DeepSeek Harness and Hermes Agent — on this machine and, if multi-machine sync is on, on the user's other machines, by title, by anything said inside the conversation (full-text), or by session id, then extracts what was actually asked or decided, or picks up where that session left off. Use when the user refers to an earlier conversation ("that session where we analysed X", "find my earlier chat about Y", "what did I ask Codex/Claude/Qoder/Antigravity/DSH/Hermes last week", "continue the session from my other PC", "那个分析 XXX 的会话", "上次那个 session", "找一下我之前的对话", "以前 codex/claude/qoder/antigravity/dsh/hermes 里聊过的", "之前在哪个对话里提到过 XXX", "另一台电脑上聊过的", "接着那个会话干", "连同 linked session 一起读", "和它关联的会话一起读"), shows a screenshot of a session title, or when prior-session context is needed but the built-in conversation search returns nothing.
 ---
 
 # Session finder
 
-Find a past session across seven local stores, then read only the slice that
+Find a past session across eight local stores, then read only the slice that
 matters. Never read a whole transcript into context — files reach 20 MB.
 
-## The seven sources
+## The eight sources
 
 | key | client | transcript location | title source |
 |-----|--------|--------------------|--------------|
@@ -19,6 +19,7 @@ matters. Never read a whole transcript into context — files reach 20 MB.
 | `qd` | Qoder CN | `~/.qoder-cn/projects/<proj>/<id>.jsonl` | same records as cl; title from the app's `main.sqlite` (`%APPDATA%/com.qodercn.app.stable`) |
 | `ag` | Google Antigravity | `~/.gemini/antigravity/brain/<id>/.system_generated/logs/transcript.jsonl` | `~/.gemini/antigravity/conversation_summaries.db` → `title` |
 | `ds` | DeepSeek Harness | `~/.dsh/sessions/<workspace>/session-<id>/session.v4.jsonl.zstd` | `~/.dsh/storages/session_projcache/sessions/<id>.json` → `rows.title.val` |
+| `hm` | Hermes Agent | rows in `<hermes home>/state.db` (`%LOCALAPPDATA%\hermes` on Windows, `~/.hermes` elsewhere, or `HERMES_HOME`), mirrored to `<state>/session-finder/hermes/<id>.jsonl` | `sessions.title` in the same db |
 
 `<proj>` is the cwd with `:` and `\` mangled (`D:\Work` → `d-Work` for wb,
 `D--Work` for cl). Access to these dot-directories is often denied to an agent's
@@ -45,7 +46,7 @@ Without `zstandard` every `.zst` session reports
 
 ```bash
 "$PY" "$S" list                        # all sources, newest first; tags look like cx|01a16eae (cb uses 13 chars: cb|01a179d5-4c09)
-"$PY" "$S" list --source cl            # all|wb|cx|cl|cb|qd|ag|ds
+"$PY" "$S" list --source cl            # all|wb|cx|cl|cb|qd|ag|ds|hm
 "$PY" "$S" find invoice parser         # title + first prompt; title hits weigh 10, body 3
 "$PY" "$S" grep docker compose         # full text: every word must occur in the same session
 "$PY" "$S" grep "permission denied" --role user --per 5 --context 120
@@ -94,7 +95,7 @@ something that was discussed → `grep` (sessions ranked by hit count, each hit 
 the agent ran or a file it read → `grep --deep`. `grep` is case-insensitive substring
 matching and handles CJK as-is. A full local pass takes about 2 s.
 
-`show` accepts `wb|` / `cx|` / `cl|` / `cb|` / `qd|` / `ag|` / `ds|` prefixes or a bare id prefix (searched
+`show` accepts `wb|` / `cx|` / `cl|` / `cb|` / `qd|` / `ag|` / `ds|` / `hm|` prefixes or a bare id prefix (searched
 across sources; several matches are listed). Defaults: `--role user --head 20
 --max-chars 600`, always truncated. `find` with a quoted multi-word argument matches the
 phrase (+6) and the separate words.
@@ -147,7 +148,7 @@ Off by default. When `sync-root` prints a folder (set by the installer's `-Sync`
 `find_session.py watch` in the background (Windows: scheduled task `SessionFinderSync`;
 Linux: systemd --user `session-finder-sync`). The watcher scans every 15 s and pushes a
 session once it has been quiet for 60 s, or every 5 min while it keeps changing, plus a
-full pass every 30 min. Target: `<SessionSync>/<COMPUTERNAME>/{wb,cx,cl,cb,qd,ag,ds}/…` plus an
+full pass every 30 min. Target: `<SessionSync>/<COMPUTERNAME>/{wb,cx,cl,cb,qd,ag,ds,hm}/…` plus an
 `_index.json` (titles, first prompts, mtimes, chunk lists, parent links). Sub-agent and
 side-chat transcripts are pushed too. Deleting a session locally does not remove it there.
 
@@ -272,6 +273,21 @@ Set `SESSION_FINDER_NO_UPDATE=1` to skip the check.
   auto-title, so prefer the first user line when it looks generic.
 - DSH uses the CodeBuddy skills folder (`~/.codebuddy/skills/`), which is already
   covered by the installer's shared skill directories.
+
+**Hermes Agent (`hm`)**
+- Every conversation is rows in one live SQLite file, `state.db` (tables `sessions` and
+  `messages`, WAL mode). The script opens it read-only (`mode=ro`, `query_only`) for one
+  short pass and never writes or waits on it, so a running Hermes is not blocked.
+- Each pass mirrors every session that has messages to
+  `%LOCALAPPDATA%/session-finder/hermes/<id>.jsonl` (one header record, then the active
+  messages in id order), rewritten only when the session changed. The mirror is what
+  gets indexed, grepped and synced; its mtime is the last message's time.
+- Dialogue = `user` / `assistant` messages with text; `tool` rows and tool-call-only
+  assistant rows are skipped, as is the compressed summary that opens a continuation.
+- `parent_session_id`: a `delegate_task` run (`source = subagent`) hangs under its
+  parent like a sub-agent; a session continued after context compression is listed
+  normally as `[compressed]`, one started after `/new` as `[next]`, both linked back.
+- Ids are `local-<64 hex>` (CLI) or 12 hex (web UI); tags use 14 characters for the first.
 
 ## Output discipline
 

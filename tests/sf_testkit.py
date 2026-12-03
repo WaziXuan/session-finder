@@ -155,6 +155,7 @@ class FinderCase(unittest.TestCase):
             "SYNC_ROOT_FILE": find_session.SYNC_ROOT_FILE,
             "roots": {k: s.root for k, s in find_session.SOURCES.items()},
             "qoder_app": find_session.Qoder.app_dir,
+            "hermes_home": find_session.SOURCES["hm"].home,
         }
         self.addCleanup(self._restore)
         find_session.CACHE = state / "index.json"
@@ -177,6 +178,11 @@ class FinderCase(unittest.TestCase):
         self.qoder_app.mkdir()
         find_session.Qoder.app_dir = self.qoder_app
         find_session.Qoder._db = None
+        # Hermes reads its live state.db from here; never the real one in a test.
+        self.hermes_home = self.tmp / "hermes-home"
+        self.hermes_home.mkdir()
+        find_session.SOURCES["hm"].home = self.hermes_home
+        find_session.Hermes._db = {}
 
     def _restore(self) -> None:
         for key in ("CACHE", "STATE_DIR", "SYNC_STATE", "SYNC_LOG", "SYNC_ROOT_FILE"):
@@ -187,6 +193,8 @@ class FinderCase(unittest.TestCase):
         find_session.Codex._titles = None
         find_session.Qoder.app_dir = self._saved["qoder_app"]
         find_session.Qoder._db = None
+        find_session.SOURCES["hm"].home = self._saved["hermes_home"]
+        find_session.Hermes._db = {}
         find_session.LAST_RESOLVED.clear()
 
     def _cloud_root(self):

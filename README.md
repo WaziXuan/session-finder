@@ -3,7 +3,7 @@
 [中文说明](README.zh-CN.md)
 
 Find, read and continue your past AI coding-agent conversations — across **Claude Code**,
-**ChatGPT Codex**, **WorkBuddy**, **CodeBuddy CLI**, **Qoder CN**, **Google Antigravity** and **DeepSeek Harness**, and optionally across all your machines.
+**ChatGPT Codex**, **WorkBuddy**, **CodeBuddy CLI**, **Qoder CN**, **Google Antigravity**, **DeepSeek Harness** and **Hermes Agent**, and optionally across all your machines.
 
 Most clients store sessions as jsonl, but in different places, with different fields and
 title sources, and a single file can reach 20 MB (Antigravity keeps a jsonl log beside its
@@ -177,6 +177,10 @@ from `<SessionSync>/_install` within 10 minutes.
   DeepSeek Harness stores sessions as zstd-compressed JSONL event streams under
   `~/.dsh/sessions/`; titles come from `session_projcache`. Only goal and real user
   records are indexed — injected runtime context is skipped.
+  Hermes Agent keeps every conversation as rows in one live SQLite file (`state.db`); it is
+  opened read-only and each session is mirrored to its own jsonl under session-finder's
+  state folder, which is what gets searched and synced. Delegated runs hang under their
+  parent; sessions continued after context compression are linked back to the earlier one.
   Claude Code's `/btw` questions are never saved by Claude Code itself. Injected prompts (WorkBuddy's `<user_info>`, Codex's
   `AGENTS.md instructions`, Claude Code tool results) are filtered out of "what you said".
 - Sessions that read each other are linked both ways: when a session runs `show <tag>` /
