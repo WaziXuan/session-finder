@@ -21,10 +21,17 @@ $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 # installed. The other clients get only SKILL.md, pointing there.
 $clients = @('.workbuddy', '.claude', '.codex', '.codebuddy', '.qoder-cn')
 $present = @($clients | Where-Object { Test-Path (Join-Path $env:USERPROFILE $_) })
-if (-not $present) { throw 'No supported client found (WorkBuddy, Claude Code, Codex, CodeBuddy CLI or Qoder CN): install one first.' }
-$homeClient = $clients | Where-Object { Test-Path (Join-Path $env:USERPROFILE "$_\skills\session-finder\scripts\find_session.py") } |
+$hermesPresent = ($env:HERMES_HOME -and (Test-Path -LiteralPath $env:HERMES_HOME -PathType Container)) -or
+    (Test-Path -LiteralPath (Join-Path $env:LOCALAPPDATA 'hermes') -PathType Container)
+if (-not $present -and -not $hermesPresent) {
+    throw 'No supported client found (WorkBuddy, Claude Code, Codex, CodeBuddy CLI, Qoder CN or Hermes): install one first.'
+}
+# Preserve an existing real script host before choosing a new one.
+$homeClient = @($clients + '.hermes') | Where-Object { Test-Path (Join-Path $env:USERPROFILE "$_\skills\session-finder\scripts\find_session.py") } |
     Select-Object -First 1
-if (-not $homeClient) { $homeClient = $present[0] }
+if (-not $homeClient) {
+    $homeClient = if ($present) { $present[0] } else { '.hermes' }
+}
 $dest = Join-Path $env:USERPROFILE "$homeClient\skills\session-finder"
 $venv = Join-Path $dest '.venv'
 $fs = Join-Path $dest 'scripts\find_session.py'

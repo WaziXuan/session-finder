@@ -55,6 +55,10 @@ have WorkBuddy, else the first of `~/.claude`, `~/.codex`, `~/.codebuddy`, `~/.q
 later gets its `SKILL.md` the next time session-finder runs; no need to reinstall. Nothing runs in the background and nothing leaves your machine.
 **Start a new agent session** afterwards so the skill is loaded.
 
+On Windows with only Hermes Agent installed, the installer uses `~/.hermes/skills/session-finder/`.
+Run the [Hermes Kit](https://github.com/WaziXuan/hermes-kit) bootstrap afterwards and check the
+connection with `hermes mcp test session-finder`.
+
 Prefer to let your agent do it? Paste this:
 
 > Install https://github.com/WaziXuan/session-finder: clone it, read install.ps1 (or
