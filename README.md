@@ -58,6 +58,8 @@ later gets its `SKILL.md` the next time session-finder runs; no need to reinstal
 On Windows with only Hermes Agent installed, the installer uses `~/.hermes/skills/session-finder/`.
 Run the [Hermes Kit](https://github.com/WaziXuan/hermes-kit) bootstrap afterwards and check the
 connection with `hermes mcp test session-finder`.
+For a fresh Windows install, the self-test searches this PC and the installer leaves background sync off.
+Use `-Sync` to set it up. Rerunning the installer keeps saved sync settings.
 
 Prefer to let your agent do it? Paste this:
 

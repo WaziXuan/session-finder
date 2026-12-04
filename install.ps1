@@ -84,8 +84,12 @@ $vpy = Join-Path $venv 'Scripts\python.exe'
 & $vpy -m pip install --disable-pip-version-check -q zstandard
 
 Write-Host "[3/4] Self-test"
+$syncConfig = Join-Path $env:LOCALAPPDATA 'session-finder\sync_root'
+$savedSync = (Test-Path -LiteralPath $syncConfig -PathType Leaf) -and
+    -not [string]::IsNullOrWhiteSpace((Get-Content -LiteralPath $syncConfig -Raw))
+$syncEnabled = $Sync -or -not [string]::IsNullOrWhiteSpace($env:SESSION_SYNC_ROOT) -or $savedSync
 $env:SESSION_FINDER_NO_UPDATE = '1'
-& $vpy $fs list --limit 3
+& $vpy $fs list --limit 3 --host local
 
 if ($Sync) {
     if (-not $SyncRoot) {
@@ -95,7 +99,8 @@ if ($Sync) {
     }
     & $vpy $fs sync-root $SyncRoot | Out-Null
 }
-$root = & $vpy $fs sync-root 2>$null
+$root = $null
+if ($syncEnabled) { $root = & $vpy $fs sync-root 2>$null }
 Remove-Item Env:SESSION_FINDER_NO_UPDATE
 if (-not $root) {
     Write-Host "[4/4] Multi-PC sync: off (search covers this PC only; rerun with -Sync to turn it on)"

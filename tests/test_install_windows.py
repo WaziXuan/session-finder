@@ -64,5 +64,50 @@ class WindowsInstallerSelection(unittest.TestCase):
         self.assertNotEqual(self.select().returncode, 0)
 
 
+class WindowsInstallerSync(unittest.TestCase):
+    def run_sync(self, saved=None, env_root='', sync=False):
+        with tempfile.TemporaryDirectory(dir=INSTALLER.parent) as tmp:
+            local = Path(tmp)
+            if saved is not None:
+                state = local / 'session-finder'
+                state.mkdir()
+                (state / 'sync_root').write_text(saved, encoding='utf-8')
+            script = INSTALLER.read_text(encoding='utf-8')
+            fragment = script.split('Write-Host "[3/4] Self-test"', 1)[1].split('if (-not $root)', 1)[0]
+            setup = """
+$ErrorActionPreference = 'Stop'
+$env:LOCALAPPDATA = '%s'
+$env:SESSION_SYNC_ROOT = '%s'
+$Sync = $%s
+$SyncRoot = 'explicit-root'
+$fs = 'finder.py'
+$vpy = 'fake-python'
+$global:calls = @()
+function fake-python {
+    $global:calls += ($args -join ' ')
+    if ($args.Count -eq 2 -and $args[1] -eq 'sync-root') { return 'auto-discovered-root' }
+}
+""" % (str(local).replace("'", "''"), env_root.replace("'", "''"), str(sync).lower())
+            code = setup + fragment + "\nWrite-Output ('CALLS=' + ($global:calls -join '|')); Write-Output ('ROOT=' + $root)"
+            return subprocess.run(['pwsh', '-NoProfile', '-Command', code], capture_output=True, text=True, encoding='utf-8')
+
+    def test_fresh_install_does_not_discover_sync(self):
+        for saved in (None, '', '   \n'):
+            with self.subTest(saved=saved):
+                result = self.run_sync(saved=saved)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn('finder.py list --limit 3 --host local', result.stdout)
+                self.assertNotIn('finder.py sync-root', result.stdout)
+                self.assertIn('ROOT=\n', result.stdout)
+
+    def test_explicit_or_saved_sync_continues(self):
+        for params in ({'saved': 'C:/sync'}, {'env_root': 'C:/sync'}, {'sync': True}):
+            with self.subTest(params=params):
+                result = self.run_sync(**params)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn('finder.py sync-root', result.stdout)
+                self.assertIn('ROOT=auto-discovered-root', result.stdout)
+
+
 if __name__ == '__main__':
     unittest.main()
