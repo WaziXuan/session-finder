@@ -129,6 +129,40 @@ class HermesTest(FinderCase):
         self.assertIn("sub-agent of", out)
         self.assertIn(f"hm|{MAIN[:14]}", out)
 
+    def test_delegate_runs_started_together_get_their_own_tags(self):
+        self.chat(MAIN, "split the work", "done", title="Split")
+        kids = ["20261204_171645_d5be35", "20261204_171645_992ef4", "20261204_170056_bb77df"]
+        for k in kids:
+            self.chat(k, f"CONTEXT:\nshared notes\n\nTASK:\nwork on {k[-6:]}",
+                      "ok", source="subagent", parent=MAIN)
+        rows = self.rows("hm")
+        tags = {find_session.tag_of(self.only(rows, k)) for k in kids}
+        self.assertEqual(tags, {f"hm|{k}" for k in kids})
+        rc, out = self.show(f"hm|{MAIN[:14]}")
+        for k in kids:
+            self.assertIn(f"hm|{k}", out)
+        for ref in (f"hm|{kids[0]}", kids[0][-6:], f"hm|{kids[0][-6:]}"):
+            rc, out = self.show(ref, role="all")
+            self.assertEqual(rc, 0, out)
+            self.assertIn("work on d5be35", out)
+            self.assertIn(f"sub-agent of hm|{MAIN[:14]}", out)
+        rc, out = self.list_(source="hm", subagents=True)
+        self.assertIn(f"hm|{kids[1]}", out)
+
+    def test_every_delegate_run_is_marked_and_titled_by_its_goal(self):
+        self.chat(MAIN, "split the work", "done")
+        self.chat("20261204_170056_abf3e9", "CONTEXT:\nnotes\n\nTASK:\nTranslate five PDFs\nmore",
+                  "ok", source="subagent", parent=MAIN, title="Subagent: CONTEXT:")
+        self.chat("20261204_170056_bb77df", "CONTEXT:\nnotes\n\nTASK:\nCount the folders",
+                  "ok", source="subagent", parent=MAIN)
+        self.chat("20261204_170056_891e3e", "Just do it", "ok", source="subagent", parent=MAIN)
+        rows = self.rows("hm")
+        self.assertEqual(self.only(rows, "20261204_170056_abf3e9")["title"],
+                         "[subagent] Translate five PDFs")
+        self.assertEqual(self.only(rows, "20261204_170056_bb77df")["title"],
+                         "[subagent] Count the folders")
+        self.assertEqual(self.only(rows, "20261204_170056_891e3e")["title"], "[subagent] Just do it")
+
     def test_compression_continuation_is_listed_as_own_session(self):
         self.chat(MAIN, "long job", "part one", end_reason="compression")
         self.session(NEXT, parent=MAIN)

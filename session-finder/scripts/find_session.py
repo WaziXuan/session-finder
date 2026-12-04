@@ -52,7 +52,7 @@ SYNC_LOG = STATE_DIR / "sync.log"
 HOST = (os.environ.get("COMPUTERNAME") or platform.node().split(".")[0] or "unknown").upper()
 # Bump on every publish to SessionSync\_install: installed copies compare against it
 # and update themselves (see self_update).
-VERSION = "2026.12.04.1"
+VERSION = "2026.12.04.2"
 # Bump when scan() returns new fields, so cached metadata is rebuilt once.
 META_V = 5
 # The installer puts the script into the first client that has it: ~/.workbuddy,
@@ -1224,11 +1224,33 @@ class Hermes(Source):
                     break
         return {"title": "", "cwd": cwd, "first_user": first}
 
+    @staticmethod
+    def _goal(prompt: str) -> str:
+        """The first line of what a delegate_task run was asked to do. Hermes sends it as
+        "CONTEXT:\n...\n\nTASK:\n<goal>" (CONTEXT is optional), so the first line of
+        the prompt is useless as a title."""
+        t = (prompt or "").strip()
+        m = re.search(r"(?m)^(?:TASK|GOAL):[ \t]*\n?", t)
+        if m:
+            t = t[m.end():]
+        for line in t.splitlines():
+            line = line.strip()
+            if line and not re.fullmatch(r"[A-Z][A-Z _]*:", line):
+                return line[:80]
+        return ""
+
     def live(self, path, meta):
         info = Hermes._db.get(self.sid(path)) or {}
         out = {k: info[k] for k in ("title", "cwd") if info.get(k)}
         if info.get("parent"):
             out.update(parent=info["parent"], agent=info["agent"])
+        if info.get("agent") == "subagent":
+            # Hermes leaves sub-agent titles empty or names them after the prompt's first
+            # line ("Subagent: CONTEXT: #3"); the delegated goal says what the run was for.
+            title = out.get("title", "")
+            if not title or title.startswith("Subagent:"):
+                out["title"] = (self._goal(meta.get("first_user") or "")
+                                or title or "delegate_task")
         return out
 
     def messages(self, path):
@@ -1402,6 +1424,11 @@ def tag_of(r: dict, full_id: bool = False) -> str:
     # Ids a tool chose itself (--session-id ds-<parent>-<job>-<phase>) only differ at the end.
     if r["id"].startswith("ds-"):
         full_id = True
+    # Hermes sub-agent / gateway ids are <date>_<time>_<6 hex>: every run on one day
+    # shares the first 8 characters and runs started together share the first 15, so
+    # the whole id is the tag (older versions still resolve it as a prefix).
+    if r["src"] == "hm" and re.match(r"\d{8}_\d{6}_", r["id"]):
+        full_id = True
     # Hermes CLI ids are "local-" + 64 hex digits.
     n = (14 if r["id"].startswith(("agent-", "local-")) else
          13 if r["src"] == "cb" or (r["src"] == "cx" and is_sub(r)) else 8)
@@ -1560,9 +1587,14 @@ def resolve(ref: str, host: str = "all"):
             print(L(f"未知来源前缀：{ref.split('|')[0]}（用 wb / cx / cl / cb / qd / ag / ds / hm，可加 @电脑名）",
                     f"unknown source prefix: {ref.split('|')[0]} (use wb / cx / cl / cb / qd / ag / ds / hm, optionally @HOST)"))
             return None
-        hits = [r for r in index(k, host) if r["id"].startswith(sid)]
+        rows = index(k, host)
     else:
-        hits = [r for r in index(None, host) if r["id"].startswith(ref)]
+        rows, sid = index(None, host), ref
+    hits = [r for r in rows if r["id"].startswith(sid)]
+    if not hits and re.fullmatch(r"[0-9a-f]{4,}", sid):
+        # The random end of a Hermes <date>_<time>_<hex> id on its own.
+        hits = [r for r in rows if r["src"] == "hm" and "_" in r["id"]
+                and r["id"].rsplit("_", 1)[-1].startswith(sid)]
     if not hits:
         print(L(f"没有匹配的会话：{ref}", f"no session matched: {ref}"))
         return None

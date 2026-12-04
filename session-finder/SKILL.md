@@ -287,7 +287,12 @@ Set `SESSION_FINDER_NO_UPDATE=1` to skip the check.
 - `parent_session_id`: a `delegate_task` run (`source = subagent`) hangs under its
   parent like a sub-agent; a session continued after context compression is listed
   normally as `[compressed]`, one started after `/new` as `[next]`, both linked back.
-- Ids are `local-<64 hex>` (CLI) or 12 hex (web UI); tags use 14 characters for the first.
+- Ids are `local-<64 hex>` (CLI), 12 hex (web UI) or `<yyyymmdd>_<hhmmss>_<6 hex>`
+  (delegate_task runs, gateway). Tags use 14 characters for the first and the whole id
+  for the last (runs started together share everything but the hex end);
+  `show <6 hex>` also finds such a run by its hex end alone.
+- A delegated run's title is the first line of its goal (the `TASK:` part of the
+  prompt), always marked `[subagent]`; Hermes' own `Subagent: CONTEXT: #3` is dropped.
 
 ## Output discipline
 
