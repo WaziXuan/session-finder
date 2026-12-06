@@ -52,7 +52,7 @@ Without `zstandard` every `.zst` session reports
 "$PY" "$S" grep "permission denied" --role user --per 5 --context 120
 "$PY" "$S" grep PIPESTATUS --deep --host local   # also search tool calls and their output
 "$PY" "$S" show "cl|11c4d28c"          # what the human said (default)
-"$PY" "$S" show cx|01a07b55 --role all --grep ffmpeg --head 5
+"$PY" "$S" show "cx|01a07b55" --role all --grep ffmpeg --head 5
 "$PY" "$S" show "cl|11c4d28c" --role all --tail 15 --max-chars 1500   # the last 15 messages: where it ended
 "$PY" "$S" files "cl|e04d7a2d"         # files the session touched, most-mentioned first
 "$PY" "$S" sync-root                   # where multi-machine sync goes (exit 1 = off, this machine only)
