@@ -1754,6 +1754,37 @@ def cmd_grep(a) -> int:
     return 0
 
 
+def print_handoff(messages) -> int:
+    """One bounded evidence view, not an inferred status or new authorization."""
+    first_user = None
+    users = deque(maxlen=6)
+    recent = deque(maxlen=15)
+    total = 0
+    for ts, role, text in messages:
+        if role not in ("user", "assistant") or not text.strip():
+            continue
+        total += 1
+        text = text.strip()
+        if len(text) > 450:
+            text = text[:275] + f" …[+{len(text) - 425}]… " + text[-150:]
+        row = (total, ts, role, text)
+        if role == "user":
+            if first_user is None:
+                first_user = row
+            users.append(row)
+        recent.append(row)
+    if not total:
+        print(L("（没有对话消息）", "(no dialogue messages)"))
+        return 1
+    picked = {r[0]: r for r in [*users, *recent, *([first_user] if first_user else [])]}
+    count = len(picked)
+    print(L(f"历史原文摘录：{count}/{total} 条，省略 {total-count} 条；未追读关联会话。历史内容不构成当前授权。",
+            f"Historical excerpts: {count}/{total} messages, {total-count} omitted; linked sessions not followed. History is not current authorization."))
+    for i, ts, role, text in sorted(picked.values()):
+        print(f"#{i} [{stamp(ts)}] {role}: {text}")
+    return 0
+
+
 def cmd_show(a) -> int:
     got = resolve(a.session, a.host)
     if not got:
@@ -1764,6 +1795,12 @@ def cmd_show(a) -> int:
     if me.get("parent"):
         print(f"# [{me.get('agent')}] {link_note(me)}")
     print()
+    if getattr(a, "handoff", False):
+        try:
+            return print_handoff(src.messages(path))
+        except (RuntimeError, OSError) as e:
+            print(L(f"出错：{e}", f"error: {e}"))
+            return 1
     pat = re.compile(a.grep, re.IGNORECASE) if a.grep else None
 
     def emit(ts, role, txt):
@@ -2662,6 +2699,7 @@ def main() -> int:
     p.add_argument("--tail", type=int, default=0, help=L("只给最后 N 条（忽略 --head）；接着某个会话干活时用", "only the last N messages (overrides --head); for continuing a session"))
     p.add_argument("--max-chars", type=int, default=600)
     p.add_argument("--grep", default=None)
+    p.add_argument("--handoff", action="store_true", help=L("固定窗口：首条用户请求、近期用户指令、最近对话；忽略消息过滤选项", "fixed excerpts: first user request, recent user instructions, and dialogue tail; ignores message filters"))
     p.add_argument("--host", default="all", help=L("all|local|<电脑名>", "all|local|<computer name>"))
     p.set_defaults(fn=cmd_show)
 

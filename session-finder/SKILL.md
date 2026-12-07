@@ -105,19 +105,9 @@ elsewhere), invalidated per file by (mtime, size); delete it to force a rebuild.
 
 ## Continue / inherit a session
 
-When the user says "continue that session", "pick up where X left off", "接着 XX 那个会话",
-don't use the client's native resume and don't read the whole thing. Read it into the
-current session in this order (works in any client, from any machine):
+Locate the tag with `find` / `grep`, then run `show '<tag>' --handoff` (MCP, if supported: `show_session` with `handoff: true`). It returns the first request, recent user turns and latest dialogue once each, with omission counts. Past approvals are not current authorization.
 
-1. Locate: `find` / `grep` → a tag such as `cl@LAPTOP|11c4d28c`.
-2. Intent: `show <tag> --role user --head 200 --max-chars 200` — everything the user
-   asked for, including changes of direction.
-3. Progress: `show <tag> --role all --tail 15 --max-chars 1500` — where it ended, what was
-   decided, what's left. Raise `--tail` for short sessions; the last reply is often a summary.
-4. Files: `files <tag>`, then check they exist here. Paths from another machine or OS
-   (`D:\…` vs `~/…`) need mapping to this machine; say so if you can't find them.
-5. Missing detail: `show <tag> --role all --grep <word>`, never the whole transcript.
-6. Tell the user in two or three sentences what state you understood and the next step, then carry on.
+If an important decision is missing, use `show '<tag>' --role all --grep <word>` or widen the user and dialogue windows explicitly. Use `files '<tag>'` only when a file matters, and check its live path before acting.
 
 **Linked sessions — only when the user asks.** `show` ends with the sessions this one read
 (`→`) and the sessions that read it (`←`), see "Sessions that read other sessions" above.
