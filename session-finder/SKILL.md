@@ -286,7 +286,6 @@ Set `SESSION_FINDER_NO_UPDATE=1` to skip the check.
 
 ## Output discipline
 
-- A single transcript can reach 20 MB; pasting it into context makes the conversation crawl.
 - `list` / `find` / `grep` to get the id, then `show --grep` / `--tail` for the slice; write
   only the conclusion back.
 - Conclusions worth keeping go into a report file, not raw transcript in the chat.
