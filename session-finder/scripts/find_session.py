@@ -52,7 +52,7 @@ SYNC_LOG = STATE_DIR / "sync.log"
 HOST = (os.environ.get("COMPUTERNAME") or platform.node().split(".")[0] or "unknown").upper()
 # Bump on every publish to SessionSync\_install: installed copies compare against it
 # and update themselves (see self_update).
-VERSION = "2026.12.10.1"
+VERSION = "2026.12.11.1"
 # Bump when scan() returns new fields, so cached metadata is rebuilt once.
 META_V = 5
 # The installer puts the script into the first client that has it: ~/.workbuddy,
@@ -1355,6 +1355,10 @@ def local_rows(only=None) -> list[dict]:
                 agent = link["agent"]
                 if not real_title and link.get("title"):
                     real_title = link["title"]
+            if agent == "guardian" and not real_title:
+                # Codex names only some reviews in session_index.jsonl; the rest
+                # would show their machine-written prompt as the title.
+                real_title = "Guardian review"
             if agent and real_title and not real_title.startswith("["):
                 real_title = f"[{agent}] {real_title}"
             row = {
