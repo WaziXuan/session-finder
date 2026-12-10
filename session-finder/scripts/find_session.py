@@ -52,7 +52,7 @@ SYNC_LOG = STATE_DIR / "sync.log"
 HOST = (os.environ.get("COMPUTERNAME") or platform.node().split(".")[0] or "unknown").upper()
 # Bump on every publish to SessionSync\_install: installed copies compare against it
 # and update themselves (see self_update).
-VERSION = "2026.12.09.1"
+VERSION = "2026.12.10.1"
 # Bump when scan() returns new fields, so cached metadata is rebuilt once.
 META_V = 5
 # The installer puts the script into the first client that has it: ~/.workbuddy,
@@ -843,6 +843,15 @@ class Agy(Source):
                 out[cid] = {"title": title or "", "preview": preview or "",
                             "cwd": _uri_path(first), "agent": agent or "",
                             "parent": parent or ""}
+            # A side chat ("Side Question", opened next to a conversation) gets no
+            # parent_conversation_id: its owner is only in conversation_parents, and its
+            # summary row may not exist yet while it is new.
+            for cid, owner in _sqlite_rows(self.root / "conversation_summaries.db",
+                                           "select conversation_id, parent_id from conversation_parents"):
+                info = out.setdefault(cid, {"title": "", "preview": "", "cwd": "", "agent": "",
+                                            "parent": ""})
+                if owner and not info["parent"]:
+                    info.update(parent=owner, agent="side")
             Agy._db = out
         return Agy._db
 

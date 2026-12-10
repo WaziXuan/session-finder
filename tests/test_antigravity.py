@@ -161,6 +161,26 @@ class AntigravityTest(FinderCase):
         rc, out = self.show(f"ag|{CONV[:8]}")
         self.assertIn(find_session.tag_of(child), out)
 
+    def test_side_chat_is_listed_as_side_of_its_conversation(self):
+        # A side chat's owner is only in conversation_parents; its summary row can be missing.
+        write_log(self.root, CONV, first="review the course")
+        write_log(self.root, CHILD, first="give me a sample exam question")
+        write_summaries(self.root, [{"conversation_id": CONV, "title": "Course review"}])
+        con = sqlite3.connect(self.root / "conversation_summaries.db")
+        con.execute("create table conversation_parents (conversation_id text, parent_id text)")
+        con.execute("insert into conversation_parents values (?, ?)", (CHILD, CONV))
+        con.commit()
+        con.close()
+        side = self.only(self.rows("ag"), CHILD)
+        self.assertEqual(side["parent"], CONV)
+        self.assertEqual(side["agent"], "side")
+        self.assertFalse(find_session.is_sub(side))  # listed like any session, not hidden
+        rc, out = self.list_(source="ag")
+        self.assertIn("sample exam question", out)
+        self.assertIn(f"ag|{CONV[:8]}", out[out.index("sample exam question"):])
+        rc, out = self.show(f"ag|{CONV[:8]}")
+        self.assertIn(find_session.tag_of(side), out)
+
     def test_step_database_is_read_when_the_log_is_gone(self):
         write_summaries(self.root, [{"conversation_id": ORPHAN, "title": "Only a db"}])
         write_steps_db(self.root, ORPHAN, [(14, "where did the log go"),

@@ -74,6 +74,7 @@ linked to the session it belongs to:
   untouched copy is hidden like a sub-agent (`[import]`, `↳ Qoder's imported copy of cx|…`)
   so a search does not hit it twice; once you go on talking in Qoder it is listed as
   `[continued]`. Qoder side chats are `[side]`, automation runs are hidden as sub-agents.
+- Antigravity side chats ("Side Question") are `[side]` of the conversation they were opened from.
 - Claude Code's `/btw` side questions are never written to disk, so they cannot be found.
 
 **Sessions that read other sessions.** When a session runs this script's `show <tag>` or
@@ -244,6 +245,9 @@ Set `SESSION_FINDER_NO_UPDATE=1` to skip the check.
   without touching the transcript, so they are re-read on every pass. A nested
   conversation with a `parent_conversation_id` is hidden under its parent unless
   `--subagents` is given.
+- A side chat ("Side Question" opened next to a conversation) has no
+  `parent_conversation_id`; its owner is in the `conversation_parents` table, so it is
+  listed as `[side]` with a `↳ side chat of ag|…` line, like Codex and Qoder side chats.
 - The promoted prompt is wrapped in `<USER_REQUEST>` followed by injected host
   metadata; `show` gives you only the human's text.
 - `conversations/<id>.db` is the raw step store (protobuf blobs in `steps`). It is
