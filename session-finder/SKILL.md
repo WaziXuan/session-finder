@@ -70,6 +70,10 @@ linked to the session it belongs to:
   to its transcript: `{"src": "cl", "id": "<parent id>", "agent": "ds:impl", "title": "…"}`.
   It is then treated as a sub-agent of that parent, e.g. CodeBuddy runs directed from a
   Claude Code session (ds-director names them `cb|ds-<parent>-<job>-<phase>`).
+  An `agent` of `call:<mode>` marks a one-shot CLI call another agent made and got the answer
+  back from, not a chat anyone continues: `[call:review]`, `↳ one-shot call (review) made by
+  ag|…`, counted as `+ N call(s) to other agents` on the caller. Antigravity's `/claude` and
+  `/claude-review` skills leave these on the Claude Code runs they start.
 - Qoder CN copies sessions it imported from WorkBuddy / Codex into its own folder. An
   untouched copy is hidden like a sub-agent (`[import]`, `↳ Qoder's imported copy of cx|…`)
   so a search does not hit it twice; once you go on talking in Qoder it is listed as

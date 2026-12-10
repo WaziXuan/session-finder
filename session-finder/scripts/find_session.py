@@ -52,7 +52,7 @@ SYNC_LOG = STATE_DIR / "sync.log"
 HOST = (os.environ.get("COMPUTERNAME") or platform.node().split(".")[0] or "unknown").upper()
 # Bump on every publish to SessionSync\_install: installed copies compare against it
 # and update themselves (see self_update).
-VERSION = "2026.12.11.1"
+VERSION = "2026.12.11.2"
 # Bump when scan() returns new fields, so cached metadata is rebuilt once.
 META_V = 5
 # The installer puts the script into the first client that has it: ~/.workbuddy,
@@ -1467,8 +1467,17 @@ def is_sub(r: dict) -> bool:
     return bool(r.get("parent_src")) or r.get("agent") not in OWN_KINDS
 
 
+def is_call(r: dict) -> bool:
+    """A one-shot run another agent made through its CLI ("call:review", "call:task"):
+    the caller got the answer back; it is not a conversation anyone carries on."""
+    return str(r.get("agent") or "").startswith("call")
+
+
 def link_note(r: dict) -> str:
     k = r.get("agent")
+    if is_call(r):
+        kind = str(k)[5:] or "?"
+        return f"↳ {L(f'一次性调用（{kind}），调用方', f'one-shot call ({kind}) made by')} {parent_tag(r)}"
     what = (L("侧旁对话，主会话", "side chat of") if k == "side" else
             L("分叉自", "forked from") if k == "fork" else
             L("Qoder 导入的副本，原会话", "Qoder's imported copy of") if k == "import" else
@@ -1574,8 +1583,10 @@ def fmt(rows: list[dict], full_id: bool = False, kids: dict | None = None,
             n_imp = sum(k.get("agent") in ("import", "continued") for k in ks)
             n_side = sum(k.get("agent") in ("side", "fork") for k in ks)
             n_next = sum(k.get("agent") in ("compressed", "next") for k in ks)
-            n_sub = len(ks) - n_side - n_imp - n_next
+            n_call = sum(is_call(k) for k in ks)
+            n_sub = len(ks) - n_side - n_imp - n_next - n_call
             parts = ([L(f"{n_side} 个侧旁对话/分叉", f"{n_side} side chat(s)/fork(s)")] if n_side else []) + \
+                    ([L(f"{n_call} 次调用其他代理", f"{n_call} call(s) to other agents")] if n_call else []) + \
                     ([L(f"{n_next} 个接续会话", f"{n_next} continuation(s)")] if n_next else []) + \
                     ([L(f"{n_imp} 份 Qoder 导入副本", f"{n_imp} Qoder import(s)")] if n_imp else []) + \
                     ([L(f"{n_sub} 个子代理", f"{n_sub} sub-agent(s)")] if n_sub else [])
