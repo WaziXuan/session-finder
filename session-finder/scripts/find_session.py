@@ -52,7 +52,7 @@ SYNC_LOG = STATE_DIR / "sync.log"
 HOST = (os.environ.get("COMPUTERNAME") or platform.node().split(".")[0] or "unknown").upper()
 # Bump on every publish to SessionSync\_install: installed copies compare against it
 # and update themselves (see self_update).
-VERSION = "2026.12.11.2"
+VERSION = "2026.12.13.1"
 # Bump when scan() returns new fields, so cached metadata is rebuilt once.
 META_V = 5
 # The installer puts the script into the first client that has it: ~/.workbuddy,
@@ -894,13 +894,18 @@ class Agy(Source):
         return path.suffix != ".db"
 
     def messages(self, path):
-        if path.suffix == ".db":
+        if isinstance(path, (list, tuple)):
+            # Another machine's synced copy: the log split into append-only
+            # transcript.jsonl.NNN.zst pieces, read in order (open_lines handles the list).
+            parts = [list(path)]
+        elif path.suffix == ".db":
             yield from self._db_messages(path)
             return
-        parts = [path]
-        chunks = path.parent / "chunks" / "transcript"
-        if chunks.is_dir():
-            parts = sorted(chunks.glob("*.jsonl")) + parts  # checkpointed history first
+        else:
+            parts = [path]
+            chunks = path.parent / "chunks" / "transcript"
+            if chunks.is_dir():
+                parts = sorted(chunks.glob("*.jsonl")) + parts  # checkpointed history first
         seen = set()
         for part in parts:
             for line in open_lines(part):

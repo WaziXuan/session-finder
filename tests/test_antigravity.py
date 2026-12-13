@@ -209,3 +209,64 @@ class AntigravityTest(FinderCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+try:
+    import zstandard
+except ImportError:  # pragma: no cover - synced copies are zstd chunks
+    zstandard = None
+
+
+@unittest.skipUnless(zstandard, "zstandard not installed")
+class SyncedAntigravityTest(FinderCase):
+    """Another machine's log arrives as transcript.jsonl.NNN.zst chunks, so show and files
+    get a list of paths, not one Path."""
+    REMOTE = "REMOTE-AG"
+
+    def setUp(self) -> None:
+        super().setUp()
+        find_session.Agy._db = None
+        self.addCleanup(setattr, find_session.Agy, "_db", None)
+        if find_session.HOST.upper() == self.REMOTE:
+            self.skipTest(f"this machine is named {self.REMOTE}")
+        self.cloud_on = True
+        src = write_log(self.tmp / "remote", CONV, first="open D:\\Notes\\lec19.pdf please",
+                        answer="here is lecture 19")
+        lines = src.read_bytes().splitlines(keepends=True)
+        host = self.cloud_dir / self.REMOTE
+        rel = f"brain/{CONV}/.system_generated/logs/transcript.jsonl"
+        chunks = []
+        for i, line in enumerate(lines):  # one record per chunk, in order
+            name = f"{rel}.{i:03d}.zst"
+            out = host / "ag" / name
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_bytes(zstandard.ZstdCompressor().compress(line))
+            chunks.append(name)
+        entry = {"src": "ag", "id": CONV, "cloud_rel": chunks[0], "chunks": chunks,
+                 "title": "Lecture 19", "has_title": True, "cwd": "/work",
+                 "first_user": "open", "bytes": 512, "mtime": "2026-11-25 04:40"}
+        (host / "_index.json").write_text(
+            json.dumps({"host": self.REMOTE, "format": 3, "sessions": [entry]}), encoding="utf-8")
+        self.tag = f"ag@{self.REMOTE}|{CONV[:8]}"
+
+    def test_show_reads_all_chunks_in_order(self):
+        rc, out = self.show(self.tag, host="all", role="all")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("(+1 chunks)", out)
+        self.assertLess(out.index("lec19.pdf please"), out.index("here is lecture 19"))
+
+    def test_tail_and_handoff_work_on_chunks(self):
+        rc, out = self.show(self.tag, host="all", role="all", tail=1)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("here is lecture 19", out)
+        self.assertNotIn("lec19.pdf please", out)
+        rc, out = self.show(self.tag, host="all", handoff=True)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("user: open D:\\Notes\\lec19.pdf please", out)
+        self.assertIn("assistant: here is lecture 19", out)
+
+    def test_files_reads_chunks(self):
+        rc, out = self.call(find_session.cmd_files, {"session": "", "host": "all", "limit": 30},
+                            session=self.tag)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("lec19.pdf", out)
